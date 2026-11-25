@@ -10,34 +10,58 @@ using namespace std::chrono_literals;
 class SafetySupervisionNode : public rclcpp::Node
 {
 public:
-    SafetySupervisionNode() : Node("safety_supervision"),last_command_time(std::chrono::steady_clock::now()),glstatus_(0)
+    SafetySupervisionNode() : Node("safety_supervision"),last_primcommand_time(std::chrono::steady_clock::now()),last_seccommand_time(std::chrono::steady_clock::now()),glstatus_(0)
     {
-        scansub_=this->create_subscription<sensor_msgs::msg::LaserScan>("/scan",1,std::bind(&SafetySupervisionNode::scanCallBack,this,std::placeholders::_1));
-        watchdogtimer_=this->create_wall_timer(250ms,std::bind(&SafetySupervisionNode::watchdogCallBack,this));
+        scanpub_=this->create_publisher<sensor_msgs::msg::LaserScan>("/scan",10);
+        primscansub_=this->create_subscription<sensor_msgs::msg::LaserScan>("/scan_prim",1,std::bind(&SafetySupervisionNode::primscanCallBack,this,std::placeholders::_1));
+        secscansub_=this->create_subscription<sensor_msgs::msg::LaserScan>("/scan_sec",1,std::bind(&SafetySupervisionNode::secscanCallBack,this,std::placeholders::_1));
+        
+        watchdogtimer_=this->create_wall_timer(100ms,std::bind(&SafetySupervisionNode::watchdogCallBack,this));
+        
         velpub_=this->create_publisher<geometry_msgs::msg::TwistStamped>("/ackermann_steering_controller/reference",1);
+        
         healthstpub_=this->create_publisher<my_ros2_interfaces::msg::AgvHealthState>("/agv_healthstate",10);
+        
         goalstatussub_=this->create_subscription<action_msgs::msg::GoalStatusArray>("/navigate_to_pose/_action/status",1,std::bind(&SafetySupervisionNode::goalstatusCallBack,this,std::placeholders::_1));
         goalposesub_=this->create_subscription<geometry_msgs::msg::PoseStamped>("/goal_pose",1,std::bind(&SafetySupervisionNode::goalposeCallBack,this,std::placeholders::_1));
         goalposepub_=this->create_publisher<geometry_msgs::msg::PoseStamped>("/goal_pose",1);
+        
         RCLCPP_INFO(this->get_logger(),"Safety Supervision Node Active!");
     }
 private:
-    void scanCallBack(const sensor_msgs::msg::LaserScan::SharedPtr){
-        last_command_time=std::chrono::steady_clock::now();
+    void primscanCallBack(const sensor_msgs::msg::LaserScan::SharedPtr primscan_){
+        last_primcommand_time=std::chrono::steady_clock::now();
+        primscandata_=*primscan_;
+        if(active_channel_==2){
+            scanpub_->publish(primscandata_);
+        }
     }
+
+    void secscanCallBack(const sensor_msgs::msg::LaserScan::SharedPtr secscan_){
+        last_seccommand_time=std::chrono::steady_clock::now();
+        secscandata_=*secscan_;
+        if(active_channel_==1){
+            scanpub_->publish(secscandata_);
+        }
+    }
+
     void watchdogCallBack(){
         auto current_time=std::chrono::steady_clock::now();
-        auto elapsedtime_=std::chrono::duration<double>(current_time-last_command_time).count();
+        auto primcmd_elapsedtime_=std::chrono::duration<double>(current_time-last_primcommand_time).count();
+        auto seccmd_elapsedtime_=std::chrono::duration<double>(current_time-last_seccommand_time).count();
 
-        if(elapsedtime_>0.5)
+        if(primcmd_elapsedtime_>0.5)
         {
+
+            if(seccmd_elapsedtime_>0.5){
             fault_occured_=true;
+            active_channel_=0;
             geometry_msgs::msg::TwistStamped stopcommand_;
             stopcommand_.header.stamp=this->now();
             stopcommand_.header.frame_id="base_footprint_link";
             
-            agvhealthst_.data=1;
-            agvhealthst_.msg="FailOp";
+            agvhealthst_.data=2;
+            agvhealthst_.msg="ERROR : Lidar Dual Channel Fault";
             healthstpub_->publish(agvhealthst_);
 
             velpub_->publish(stopcommand_);
@@ -46,15 +70,25 @@ private:
                 this->get_logger(),
                 *this->get_clock(),
                 2000,
-                "Nav2 command timeout! Publishing STOP.");
+                "Dual Channel Lidar Fault! Publishing STOP.");
+            }
+            else{
+                active_channel_=1;
+                RCLCPP_WARN(this->get_logger(),"Communication fault detected on Primary channel: /scan_prim. Switching to Secondary Lidar!!!");
+                agvhealthst_.data=1;
+                agvhealthst_.msg="FAIL_OP : Lidar Single Channel(Prim) Fault";
+                healthstpub_->publish(agvhealthst_);
+            }
         }
         else
         {
+            active_channel_=2;
             agvhealthst_.data=0;
             agvhealthst_.msg="Normal";
             healthstpub_->publish(agvhealthst_);
             
             if(fault_occured_&& goal_received_ && glstatus_==6){
+            scanpub_->publish(primscandata_);
             fault_occured_=false;
             lastgoal_.header.stamp=this->now();
 
@@ -66,27 +100,41 @@ private:
             }
         }
     }
+    
     void goalstatusCallBack(const action_msgs::msg::GoalStatusArray::SharedPtr goalstatus_){
         glstatus_= goalstatus_->status_list.back().status; // getting the goal status of the latest given goal position; exepcting aborted due to sensor fault.
     }
+
     void goalposeCallBack(const geometry_msgs::msg::PoseStamped::SharedPtr goalpose_){
         lastgoal_=*goalpose_;
         goal_received_ =true;
     }
 
+uint8_t active_channel_=2; //0:no actv channels, 1: sec active, 2: both active
+
 geometry_msgs::msg::PoseStamped lastgoal_;
 bool goal_received_ = false;
 bool fault_occured_ = false;
-std::chrono::steady_clock::time_point last_command_time;
+
+sensor_msgs::msg::LaserScan primscandata_;
+sensor_msgs::msg::LaserScan secscandata_;
+
+std::chrono::steady_clock::time_point last_primcommand_time;
+std::chrono::steady_clock::time_point last_seccommand_time;
 uint8_t glstatus_;
-rclcpp::Subscription<sensor_msgs::msg::LaserScan>::SharedPtr scansub_;
-rclcpp::Publisher<my_ros2_interfaces::msg::AgvHealthState>::SharedPtr healthstpub_;
+
 my_ros2_interfaces::msg::AgvHealthState agvhealthst_;
 rclcpp::TimerBase::SharedPtr watchdogtimer_;
+
+rclcpp::Publisher<sensor_msgs::msg::LaserScan>::SharedPtr scanpub_;
+rclcpp::Publisher<my_ros2_interfaces::msg::AgvHealthState>::SharedPtr healthstpub_;
 rclcpp::Publisher<geometry_msgs::msg::TwistStamped>::SharedPtr velpub_;
-rclcpp::Subscription<geometry_msgs::msg::PoseStamped>::SharedPtr goalposesub_;
 rclcpp::Publisher<geometry_msgs::msg::PoseStamped>::SharedPtr goalposepub_;
+
+rclcpp::Subscription<geometry_msgs::msg::PoseStamped>::SharedPtr goalposesub_;
 rclcpp::Subscription<action_msgs::msg::GoalStatusArray>::SharedPtr goalstatussub_;
+rclcpp::Subscription<sensor_msgs::msg::LaserScan>::SharedPtr primscansub_;
+rclcpp::Subscription<sensor_msgs::msg::LaserScan>::SharedPtr secscansub_;
 };
 
 int main(int argc, char **argv)
