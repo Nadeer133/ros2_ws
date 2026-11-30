@@ -1,6 +1,7 @@
 #include "rclcpp/rclcpp.hpp"
 #include "my_ros2_interfaces/msg/agv_health_state.hpp"
 #include "my_ros2_interfaces/msg/agv_actv_lidar_channel.hpp"
+#include "my_ros2_interfaces/msg/agv_fault_injection.hpp"
 #include "action_msgs/msg/goal_status_array.hpp"
 #include "nav_msgs/msg/odometry.hpp"
 #include "geometry_msgs/msg/pose_stamped.hpp"
@@ -26,12 +27,34 @@ public:
         feedbacksub_=this->create_subscription<nav2_msgs::action::NavigateToPose_FeedbackMessage>("/navigate_to_pose/_action/feedback",1,std::bind(&FleetMonitoringDashboard::feedbackCallBack,this,std::placeholders::_1));
         currpossub_=this->create_subscription<geometry_msgs::msg::PoseWithCovarianceStamped>("/amcl_pose",1,std::bind(&FleetMonitoringDashboard::currposeCallBack,this,std::placeholders::_1));
         steeragsub_=this->create_subscription<sensor_msgs::msg::JointState>("/joint_states",1,std::bind(&FleetMonitoringDashboard::steeragCallBack,this,std::placeholders::_1));
+
+        faultcmdpub_=this->create_publisher<my_ros2_interfaces::msg::AgvFaultInjection>(
+            "/agv_fault_command",10);
+
+
+        // NEW: Register the callback that will be executed
+        // whenever an MQTT message is received.
+        client_.set_message_callback(std::bind(&FleetMonitoringDashboard::mqttMessageCallback,this,std::placeholders::_1));
+
+
+        // NEW: Subscribe to the fault command topic whenever
+        // the MQTT connection is established or re-established.
+        client_.set_connected_handler(
+            [this](const std::string &)
+            {
+                client_.subscribe(
+                    "fleet/agv_001/commands/fault",1);
+            }
+        );
+
+
         mqtt::connect_options conn_opts;
         conn_opts.set_automatic_reconnect(true); // for automatic re attempting of reconnection incase connection to broker is lost
         client_.connect(conn_opts);
         mqtt_timer_=this->create_wall_timer(500ms,std::bind(&FleetMonitoringDashboard::publishMQTTData,this));
 
     }
+
 private:
 
     void healthstateCallBack(const my_ros2_interfaces::msg::AgvHealthState::SharedPtr healthstmsg_){
@@ -72,14 +95,14 @@ private:
         else if(nav2goalst_.status==6){
             navstate_="ABORTED";
         }
-        
+
     }
 
     void navodomCallBack(const nav_msgs::msg::Odometry::SharedPtr navodommsg_){
         navodomst_=*navodommsg_;
         linvehvel_=navodomst_.twist.twist.linear.x;
         angvehvel_=navodomst_.twist.twist.angular.z;
-        if(abs(linvehvel_)>0.01){
+        if(abs(linvehvel_)>0.1){
             vehstate_="MOVING";
         }
         else{
@@ -124,6 +147,43 @@ private:
         }
     }
 
+
+    // NEW: Callback for receiving fault commands from MQTT.
+    void mqttMessageCallback(mqtt::const_message_ptr msg)
+    {
+        // Process messages only from the fault command topic.
+        if(msg->get_topic() != "fleet/agv_001/commands/fault"){
+            return;
+        }
+
+        // Ignore stored fault commands received after subscribing.
+        if(msg->is_retained()){
+            return;
+        }
+
+        // Extract the incoming MQTT payload as a string.
+        std::string payload = msg->to_string();
+
+        // Accept only the three supported fault commands.
+        // 0 = Normal, 1 = Primary fault, 2 = Both channel faults.
+        if(payload != "0" && payload != "1" && payload != "2"){
+            RCLCPP_WARN(this->get_logger(),"Invalid fault command received");
+            return;
+        }
+
+        // Convert the string payload into a ROS 2 UInt8 message.
+        my_ros2_interfaces::msg::AgvFaultInjection faultmsg;
+        faultmsg.data = static_cast<uint8_t>(std::stoi(payload));
+
+        // Forward the command to the existing fault injector.
+        faultcmdpub_->publish(faultmsg);
+
+        RCLCPP_INFO(this->get_logger(),
+                    "Fault command forwarded: %d",
+                    static_cast<int>(faultmsg.data));
+    }
+
+
     void publishMQTTData(){
         if (!client_.is_connected())
         {
@@ -163,7 +223,7 @@ private:
         telemetry_data_["AGV_Current_Position_y"]=ycor_;
         telemetry_data_["AGV_Steering_Angle_Left"]=steerag_left_;
         telemetry_data_["AGV_Steering_Angle_Right"]=steerag_right_;
-        
+
         std::string tele_topic = "fleet/agv_001/telemetry";
         std::string tele_payload = telemetry_data_.dump();
         auto telemetry_msg = mqtt::make_message(tele_topic,tele_payload);
@@ -171,6 +231,11 @@ private:
         telemetry_msg->set_retained(false);
         client_.publish(telemetry_msg);
     }
+
+
+// NEW: ROS 2 publisher for fault injection commands.
+// Declared before the MQTT client so it outlives the client.
+rclcpp::Publisher<my_ros2_interfaces::msg::AgvFaultInjection>::SharedPtr faultcmdpub_;
 
 mqtt::async_client client_;
 
@@ -213,7 +278,7 @@ rclcpp::Subscription<geometry_msgs::msg::PoseStamped>::SharedPtr currdestsub_;
 rclcpp::Subscription<nav2_msgs::action::NavigateToPose_FeedbackMessage>::SharedPtr feedbacksub_;
 
 rclcpp::Subscription<geometry_msgs::msg::PoseWithCovarianceStamped>::SharedPtr currpossub_;// telemtry information
-rclcpp::Subscription<nav_msgs::msg::Odometry>::SharedPtr navodomsub_; 
+rclcpp::Subscription<nav_msgs::msg::Odometry>::SharedPtr navodomsub_;
 rclcpp::Subscription<sensor_msgs::msg::JointState>::SharedPtr steeragsub_;
 
 rclcpp::TimerBase::SharedPtr mqtt_timer_;
