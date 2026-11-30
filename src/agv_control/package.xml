@@ -15,6 +15,10 @@
   <depend>opencv2</depend>
   <depend>my_ros2_interfaces</depend>
   <depend>action_msgs</depend>
+  <depend>nav_msgs</depend>
+  <depend>nav2_msgs</depend>
+  <depend>libpaho-mqttpp-dev</depend>
+  <depend>nlohmann-json-dev</depend>
 
   <test_depend>ament_lint_auto</test_depend>
   <test_depend>ament_lint_common</test_depend>

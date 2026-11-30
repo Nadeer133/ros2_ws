@@ -1,5 +1,6 @@
 #include "rclcpp/rclcpp.hpp"
 #include "my_ros2_interfaces/msg/agv_health_state.hpp"
+#include "my_ros2_interfaces/msg/agv_actv_lidar_channel.hpp"
 #include "sensor_msgs/msg/laser_scan.hpp"
 #include "geometry_msgs/msg/twist_stamped.hpp"
 #include "geometry_msgs/msg/pose_stamped.hpp" //goal position msg type
@@ -27,12 +28,15 @@ public:
         goalposepub_=this->create_publisher<geometry_msgs::msg::PoseStamped>("/goal_pose",1);
         
         RCLCPP_INFO(this->get_logger(),"Safety Supervision Node Active!");
+
+        actvchnlpub_=this->create_publisher<my_ros2_interfaces::msg::AgvActvLidarChannel>("/agv_actvlidarchnl",1);
+        active_channel_.chnl=2;
     }
 private:
     void primscanCallBack(const sensor_msgs::msg::LaserScan::SharedPtr primscan_){
         last_primcommand_time=std::chrono::steady_clock::now();
         primscandata_=*primscan_;
-        if(active_channel_==2){
+        if(active_channel_.chnl==2){
             scanpub_->publish(primscandata_);
         }
     }
@@ -40,7 +44,7 @@ private:
     void secscanCallBack(const sensor_msgs::msg::LaserScan::SharedPtr secscan_){
         last_seccommand_time=std::chrono::steady_clock::now();
         secscandata_=*secscan_;
-        if(active_channel_==1){
+        if(active_channel_.chnl==1){
             scanpub_->publish(secscandata_);
         }
     }
@@ -55,13 +59,13 @@ private:
 
             if(seccmd_elapsedtime_>0.5){
             fault_occured_=true;
-            active_channel_=0;
+            active_channel_.chnl=0;
             geometry_msgs::msg::TwistStamped stopcommand_;
             stopcommand_.header.stamp=this->now();
             stopcommand_.header.frame_id="base_footprint_link";
             
             agvhealthst_.data=2;
-            agvhealthst_.msg="ERROR : Lidar Dual Channel Fault";
+            agvhealthst_.msg="ERROR";
             healthstpub_->publish(agvhealthst_);
 
             velpub_->publish(stopcommand_);
@@ -70,21 +74,21 @@ private:
                 this->get_logger(),
                 *this->get_clock(),
                 2000,
-                "Dual Channel Lidar Fault! Publishing STOP.");
+                "Lidar Unavailable! Publishing STOP.");
             }
             else{
-                active_channel_=1;
+                active_channel_.chnl=2;
                 RCLCPP_WARN(this->get_logger(),"Communication fault detected on Primary channel: /scan_prim. Switching to Secondary Lidar!!!");
                 agvhealthst_.data=1;
-                agvhealthst_.msg="FAIL_OP : Lidar Single Channel(Prim) Fault";
+                agvhealthst_.msg="FAIL_OP";
                 healthstpub_->publish(agvhealthst_);
             }
         }
         else
         {
-            active_channel_=2;
+            active_channel_.chnl=1;
             agvhealthst_.data=0;
-            agvhealthst_.msg="Normal";
+            agvhealthst_.msg="NORMAL";
             healthstpub_->publish(agvhealthst_);
             
             if(fault_occured_&& goal_received_ && glstatus_==6){
@@ -99,6 +103,7 @@ private:
             "Sensor recovered. Republishing last navigation goal.");
             }
         }
+        actvchnlpub_->publish(active_channel_);
     }
     
     void goalstatusCallBack(const action_msgs::msg::GoalStatusArray::SharedPtr goalstatus_){
@@ -110,7 +115,8 @@ private:
         goal_received_ =true;
     }
 
-uint8_t active_channel_=2; //0:no actv channels, 1: sec active, 2: both active
+my_ros2_interfaces::msg::AgvActvLidarChannel active_channel_;//0:no actv channels, 1: prim active, 2: sec active
+rclcpp::Publisher<my_ros2_interfaces::msg::AgvActvLidarChannel>::SharedPtr actvchnlpub_;
 
 geometry_msgs::msg::PoseStamped lastgoal_;
 bool goal_received_ = false;

@@ -16,6 +16,8 @@ rosidl_generate_interfaces(${PROJECT_NAME}
   "msg/StateLed.msg"
   "srv/SpawnChase.srv"
   "msg/AgvHealthState.msg"
+  "msg/AgvFaultInjection.msg"
+  "msg/AgvActvLidarChannel.msg"
  )
 ament_export_dependencies(rosidl_default_runtime)
 
