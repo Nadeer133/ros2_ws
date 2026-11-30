@@ -113,6 +113,15 @@
 
     </node>
 
+    <!-- Fleet Monitoring Dashboard Node -->
+    <node
+    pkg="agv_control"
+    exec="AGV_FleetMonitoringDashboard"
+    name="agv_fleetmonitoringdashboard"
+    output="screen">
+
+    </node>
+
 
     <!-- Keyboard Teleoperation -->
     <!--
