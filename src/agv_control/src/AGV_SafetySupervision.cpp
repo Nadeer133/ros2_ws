@@ -30,13 +30,13 @@ public:
         RCLCPP_INFO(this->get_logger(),"Safety Supervision Node Active!");
 
         actvchnlpub_=this->create_publisher<my_ros2_interfaces::msg::AgvActvLidarChannel>("/agv_actvlidarchnl",1);
-        active_channel_.chnl=2;
+        active_channel_.chnl=1;
     }
 private:
     void primscanCallBack(const sensor_msgs::msg::LaserScan::SharedPtr primscan_){
         last_primcommand_time=std::chrono::steady_clock::now();
         primscandata_=*primscan_;
-        if(active_channel_.chnl==2){
+        if(active_channel_.chnl==1){
             scanpub_->publish(primscandata_);
         }
     }
@@ -44,7 +44,7 @@ private:
     void secscanCallBack(const sensor_msgs::msg::LaserScan::SharedPtr secscan_){
         last_seccommand_time=std::chrono::steady_clock::now();
         secscandata_=*secscan_;
-        if(active_channel_.chnl==1){
+        if(active_channel_.chnl==2){
             scanpub_->publish(secscandata_);
         }
     }
